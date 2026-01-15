@@ -1,4 +1,4 @@
-using System;
+ï»¿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,9 +10,6 @@ namespace SolutionBot
 {
     internal static class CacheService
     {
-        // Base directory for cache: <app>/cache
-        public static string GetBaseCacheDir() => Path.Combine(AppContext.BaseDirectory, "cache");
-
         public static string Slugify(string value)
         {
             if (string.IsNullOrWhiteSpace(value)) return "source";
@@ -21,12 +18,16 @@ namespace SolutionBot
             return string.IsNullOrWhiteSpace(s) ? "source" : s;
         }
 
-        // Unified cache directory derived from PDF file name (without extension)
+        // Cache directory is adjacent to the PDF:
+        // <pdf directory>/<pdf file name without extension>/
         public static string GetCacheDir(string pdfPath)
         {
+            var pdfDir = Path.GetDirectoryName(pdfPath);
+            if (string.IsNullOrWhiteSpace(pdfDir))
+                throw new ArgumentException("PDF path must include a directory.", nameof(pdfPath));
+
             var file = Path.GetFileNameWithoutExtension(pdfPath) ?? "pdf";
-            var slug = Slugify(file);
-            return Path.Combine(GetBaseCacheDir(), slug);
+            return Path.Combine(pdfDir, file);
         }
 
         // Returns path to a cached problem image for a given PDF
@@ -48,8 +49,6 @@ namespace SolutionBot
                 if (!sources.Any())
                     throw new InvalidOperationException($"Source '{onlySource}' not found in sources.json.");
             }
-
-            Directory.CreateDirectory(GetBaseCacheDir());
 
             foreach (var kv in sources)
             {
@@ -141,9 +140,9 @@ namespace SolutionBot
 
             // IMPORTANT: Use en dash U+2013 specifically between chapter and problem.
             // Matches:
-            // - Problem 5–10 / Problem5–10
-            // - 5–10
-            // Normalizes to "5-10" for cache keys and filenames.
+            // - Problem 2-10 / Problem5ï¿½10
+            // - 2-10
+            // Normalizes to "2-10" for cache keys and filenames.
             var pattern = @"(?ix)
                 \b
                 (?:Problem\s*)?

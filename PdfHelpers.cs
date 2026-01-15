@@ -19,7 +19,7 @@ namespace SolutionBot
         private static readonly SemaphoreSlim RenderSemaphore = new(1, 1);
 
         // Find the first page number (1-based) that contains the given problem marker.
-        // Tries variants: "5-10", "5.10", "5–10", "Problem 5–10", etc.
+        // Tries variants: "2-10", "5.10", "5–10", "Problem 5–10", etc.
         // NEW: Skip pages where the problem only appears in the abbreviated form "Prob. 5–10" (i.e. not the actual problem heading).
         public static int? FindFirstMatchingPage(string pdfPath, string normalizedProblem)
         {
