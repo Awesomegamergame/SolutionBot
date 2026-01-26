@@ -15,6 +15,16 @@ namespace SolutionBot
 {
     public sealed class Commands
     {
+        private readonly SolutionConfig _config;
+
+        public Commands()
+        {
+            _config = SolutionConfigProvider.Get();
+        }
+
+        private bool IsBlocked(DiscordUser user)
+            => _config.BlockedUserIds != null && _config.BlockedUserIds.Contains(user.Id);
+
         [Command("subject")]
         [Description("Set the subject for this server. This affects /answer and /schedule.")]
         [InteractionAllowedContexts(DiscordInteractionContextType.Guild)]
@@ -74,6 +84,9 @@ namespace SolutionBot
             [SlashAutoCompleteProvider<SubjectNameAutoComplete>]
             [Description("Optional subject key from config.json (required in DMs if not set by a server)")] string? subject = null)
         {
+            if (IsBlocked(ctx.User))
+                return;
+
             await ctx.DeferResponseAsync();
 
             SolutionConfig rootCfg;

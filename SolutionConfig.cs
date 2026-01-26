@@ -9,6 +9,10 @@ namespace SolutionBot
     internal sealed class SolutionConfig
     {
         public string DiscordToken { get; set; } = "";
+
+        // New: list of blocked user IDs
+        public List<ulong> BlockedUserIds { get; set; } = new();
+
         public Dictionary<string, SubjectConfig> Subjects { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
