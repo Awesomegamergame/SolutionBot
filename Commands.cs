@@ -1,4 +1,4 @@
-using DSharpPlus.Commands;
+ï»¿using DSharpPlus.Commands;
 using DSharpPlus.Commands.Processors.SlashCommands.ArgumentModifiers;
 using DSharpPlus.Commands.Processors.SlashCommands.Metadata;
 using DSharpPlus.Entities;
@@ -15,44 +15,129 @@ namespace SolutionBot
 {
     public sealed class Commands
     {
+        private readonly SolutionConfig _config;
+
+        public Commands()
+        {
+            _config = SolutionConfigProvider.Get();
+        }
+
+        private bool IsBlocked(DiscordUser user)
+            => _config.BlockedUserIds != null && _config.BlockedUserIds.Contains(user.Id);
+
+        [Command("subject")]
+        [Description("Set the subject for this server. This affects /answer and /schedule.")]
+        [InteractionAllowedContexts(DiscordInteractionContextType.Guild)]
+        public async Task SubjectAsync(
+            CommandContext ctx,
+            [Parameter("subject")]
+            [SlashAutoCompleteProvider<SubjectNameAutoComplete>]
+            [Description("Subject key from config.json")] string subject)
+        {
+            if (ctx.Guild is null)
+            {
+                await ctx.FollowupAsync(new DiscordInteractionResponseBuilder()
+                    .WithContent("This command must be used in a server.")
+                    .AsEphemeral(true));
+                return;
+            }
+
+            await ctx.DeferResponseAsync();
+
+            SolutionConfig rootCfg;
+            try
+            {
+                rootCfg = SolutionConfigProvider.Get();
+            }
+            catch (Exception ex)
+            {
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder().WithContent($"Failed to load config.json: {ex.Message}"));
+                return;
+            }
+
+            var key = (subject ?? "").Trim();
+            if (!rootCfg.Subjects.ContainsKey(key))
+            {
+                var available = string.Join(", ", rootCfg.Subjects.Keys.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder().WithContent($"Unknown subject '{key}'. Available: {available}"));
+                return;
+            }
+
+            await GuildSubjectStore.SetSubjectAsync(ctx.Guild.Id, key);
+
+            Directory.CreateDirectory(SubjectPaths.SubjectDir(key));
+
+            await ctx.EditResponseAsync(new DiscordWebhookBuilder().WithContent($"Subject for this server set to '{key}'."));
+        }
+
         [Command("answer")]
-        [Description("Find and send a JPG image of the page containing the given problem number (e.g., 5-10).")]
+        [Description("Find and send a JPG image of the page containing the given problem number (e.g., 2-10).")]
         [InteractionAllowedContexts(DiscordInteractionContextType.BotDM, DiscordInteractionContextType.Guild, DiscordInteractionContextType.PrivateChannel)]
         public async Task AnswerAsync(
             CommandContext ctx,
-            [Parameter("problem")] 
-            [Description("Problem number, e.g., 5-10")] string problem,
+            [Parameter("problem")]
+            [Description("Problem number, e.g., 2-10")] string problem,
             [Parameter("source")]
             [SlashAutoCompleteProvider<SourceNameAutoComplete>]
-            [Description("Optional source name from sources.json; defaults to the config default")] string? source = null)
+            [Description("Optional source name (depends on subject)")] string? source = null,
+            [Parameter("subject")]
+            [SlashAutoCompleteProvider<SubjectNameAutoComplete>]
+            [Description("Optional subject key from config.json (required in DMs if not set by a server)")] string? subject = null)
         {
+            if (IsBlocked(ctx.User))
+                return;
+
             await ctx.DeferResponseAsync();
 
-            AnswerConfig cfg;
+            SolutionConfig rootCfg;
             try
             {
-                cfg = AnswerConfigProvider.Get();
+                rootCfg = SolutionConfigProvider.Get();
             }
             catch (Exception ex)
             {
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent($"Failed to load sources.json: {ex.Message}"));
+                    .WithContent($"Failed to load config.json: {ex.Message}"));
                 return;
             }
 
-            var sourceName = string.IsNullOrWhiteSpace(source) ? cfg.DefaultSource : source.Trim();
-            if (!cfg.Sources.TryGetValue(sourceName, out var pdfPath) || string.IsNullOrWhiteSpace(pdfPath))
+            // Resolve subject: explicit parameter wins; else use guild setting; else error (DMs).
+            var subjectKey = string.IsNullOrWhiteSpace(subject) ? null : subject.Trim();
+
+            if (string.IsNullOrWhiteSpace(subjectKey) && ctx.Guild is not null)
+                subjectKey = await GuildSubjectStore.GetSubjectAsync(ctx.Guild.Id);
+
+            if (string.IsNullOrWhiteSpace(subjectKey))
             {
-                var available = string.Join(", ", cfg.Sources.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+                var available = string.Join(", ", rootCfg.Subjects.Keys.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent($"Unknown source '{sourceName}'. Available: {available}"));
+                    .WithContent($"No subject specified. In DMs, pass `/answer ... subject:<subject>`. Available: {available}"));
+                return;
+            }
+
+            if (!rootCfg.Subjects.TryGetValue(subjectKey, out var subjectCfg))
+            {
+                var available = string.Join(", ", rootCfg.Subjects.Keys.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder()
+                    .WithContent($"Unknown subject '{subjectKey}'. Available: {available}"));
+                return;
+            }
+
+            var answersCfg = subjectCfg.Answers;
+
+            var sourceName = string.IsNullOrWhiteSpace(source) ? answersCfg.DefaultSource : source.Trim();
+            if (!answersCfg.Sources.TryGetValue(sourceName, out var pdfPath) || string.IsNullOrWhiteSpace(pdfPath))
+            {
+                var available = string.Join(", ", answersCfg.Sources.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder()
+                    .WithContent($"Unknown source '{sourceName}' for subject '{subjectKey}'. Available: {available}"));
                 return;
             }
 
             if (!File.Exists(pdfPath))
             {
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent($"PDF not found for '{sourceName}' at: {pdfPath}"));
+                    .WithContent($"PDF not found for '{subjectKey}/{sourceName}' at: {pdfPath}"));
                 return;
             }
 
@@ -60,11 +145,13 @@ namespace SolutionBot
             if (normalized is null)
             {
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent("Invalid problem format. Use something like 5-10 or 5.10."));
+                    .WithContent("Invalid problem format. Use something like 2-10 or 5.10."));
                 return;
             }
 
-            // Prefer cache (PDF-file-name based), with fallback to legacy source-name cache
+            var srcSlug = Path.GetFileNameWithoutExtension(pdfPath) ?? CacheService.Slugify(sourceName);
+
+            // Read-only cache: <pdf dir>/<pdf name without extension>/<problem>.jpg
             var cachedPath = CacheService.GetCachedImagePath(pdfPath, normalized);
             if (File.Exists(cachedPath))
             {
@@ -72,50 +159,64 @@ namespace SolutionBot
                 {
                     await using var cfs = File.OpenRead(cachedPath);
 
-                    var srcSlug = Path.GetFileNameWithoutExtension(pdfPath) ?? CacheService.Slugify(sourceName);
                     var webhook = new DiscordWebhookBuilder()
-                        .WithContent($"Answer page for {normalized} from '{sourceName}' (cached).")
+                        .WithContent($"Answer page for {normalized} from '{subjectKey}/{sourceName}' (prebuilt cache).")
                         .AddFile($"answer-{normalized}-{srcSlug}.jpg", cfs);
 
                     await ctx.EditResponseAsync(webhook);
-                    return;
                 }
                 catch (Exception ex)
                 {
                     await ctx.EditResponseAsync(new DiscordWebhookBuilder()
                         .WithContent($"Failed to send cached image: {ex.Message}"));
-                    return;
                 }
+
+                return;
             }
 
-            int? pageNumber;
+            // Cache miss: search the PDF and render the matching page on demand.
+            int? foundPage;
             try
             {
-                pageNumber = await Task.Run(() => PdfHelpers.FindFirstMatchingPage(pdfPath, normalized));
+                foundPage = await Task.Run(() => PdfHelpers.FindFirstMatchingPage(pdfPath, normalized));
             }
             catch (Exception ex)
             {
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent($"Error while searching the PDF: {ex.Message}"));
+                    .WithContent($"Cache miss, and PDF search failed: {ex.Message}"));
                 return;
             }
 
-            if (pageNumber is null)
+            if (foundPage is null)
+            {
+                var expectedDir = CacheService.GetCacheDir(pdfPath);
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder()
+                    .WithContent(
+                        $"No prebuilt cache file found for `{normalized}`, and the problem was not found in the PDF text.\n" +
+                        $"Expected cache: `{cachedPath}`\n" +
+                        $"Cache folder: `{expectedDir}`"));
+                return;
+            }
+
+            string tempJpeg;
+            try
+            {
+                // Use higher quality for on-demand renders.
+                tempJpeg = await Task.Run(() => PdfHelpers.RenderPageToJpeg(pdfPath, foundPage.Value, dpi: 300, jpegQuality: 95));
+            }
+            catch (Exception ex)
             {
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent($"Couldn't find '{normalized}' in '{sourceName}'."));
+                    .WithContent($"Found `{normalized}` on page {foundPage.Value}, but rendering failed: {ex.Message}"));
                 return;
             }
 
             try
             {
-                var outFile = await Task.Run(() => PdfHelpers.RenderPageToJpeg(pdfPath, pageNumber.Value));
-                await using var fs = File.OpenRead(outFile);
-
-                var srcSlug = CacheService.Slugify(sourceName);
+                await using var fs = File.OpenRead(tempJpeg);
 
                 var webhook = new DiscordWebhookBuilder()
-                    .WithContent($"Answer page for {normalized} (page {pageNumber.Value}) from '{sourceName}'.")
+                    .WithContent($"Answer page for {normalized} from '{subjectKey}/{sourceName}' (searched PDF, page {foundPage.Value}).")
                     .AddFile($"answer-{normalized}-{srcSlug}.jpg", fs);
 
                 await ctx.EditResponseAsync(webhook);
@@ -123,16 +224,11 @@ namespace SolutionBot
             catch (Exception ex)
             {
                 await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                    .WithContent($"Failed to render/send the page image: {ex.Message}"));
+                    .WithContent($"Failed to send rendered image: {ex.Message}"));
             }
             finally
             {
-                try
-                {
-                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-                    GC.WaitForPendingFinalizers();
-                }
-                catch { }
+                try { if (File.Exists(tempJpeg)) File.Delete(tempJpeg); } catch { /* ignore */ }
             }
         }
 
@@ -140,15 +236,15 @@ namespace SolutionBot
         {
             if (string.IsNullOrWhiteSpace(input)) return null;
             var trimmed = input.Trim();
-            var m = Regex.Match(trimmed, "^\\s*(\\d+)\\s*[\\p{Pd}\\.]\\s*(\\d+)\\s*$");
+            var m = Regex.Match(trimmed, "^\\s*(\\d+)\\s*[\\p{Pd}\\.]+\\s*(\\d+)\\s*$");
             if (!m.Success) return null;
             return $"{m.Groups[1].Value}-{m.Groups[2].Value}";
         }
 
-        // Schedule commands
-
+        // Schedule commands unchanged for now; next step is making ScheduleService subject-based too.
+        // (I can patch that next in the same style.)
         [Command("schedule")]
-        [InteractionAllowedContexts(DiscordInteractionContextType.BotDM, DiscordInteractionContextType.Guild, DiscordInteractionContextType.PrivateChannel)]
+        [InteractionAllowedContexts(DiscordInteractionContextType.Guild)]
         [Description("Show upcoming tests, quizzes, and mastering items.")]
         public async Task ScheduleListAsync(
             CommandContext ctx,
@@ -157,12 +253,32 @@ namespace SolutionBot
         {
             await ctx.DeferResponseAsync();
 
+            SolutionConfig rootCfg;
             try
             {
-                var (embed, components) = await ScheduleService.BuildPageAsync(includePast, 0, ctx.User.Id);
+                rootCfg = SolutionConfigProvider.Get();
+            }
+            catch (Exception ex)
+            {
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder().WithContent($"Failed to load config.json: {ex.Message}"));
+                return;
+            }
+
+            var subjectKey = await GuildSubjectStore.GetSubjectAsync(ctx.Guild!.Id);
+            if (string.IsNullOrWhiteSpace(subjectKey) || !rootCfg.Subjects.ContainsKey(subjectKey))
+            {
+                var available = string.Join(", ", rootCfg.Subjects.Keys.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder()
+                    .WithContent($"No subject is set for this server. Run `/subject <subject>` first. Available: {available}"));
+                return;
+            }
+
+            try
+            {
+                var (embed, components) = await ScheduleService.BuildPageAsync(subjectKey, includePast, 0, ctx.User.Id);
 
                 var builder = new DiscordWebhookBuilder().AddEmbed(embed);
-                if (components.Length > 0) builder.AddActionRowComponent(components); // avoid empty-components error
+                if (components.Length > 0) builder.AddActionRowComponent(components);
 
                 await ctx.EditResponseAsync(builder);
             }
@@ -180,7 +296,7 @@ namespace SolutionBot
             [Parameter("kind")]
             [Description("Type of item")]
             [SlashChoiceProvider<ScheduleKindChoiceProvider>] string kind,
-            [Parameter("title")] 
+            [Parameter("title")]
             [Description("Short title or subject")] string title,
             [Parameter("date")]
             [Description("Date (YYYY-MM-DD)")] string date,
@@ -203,10 +319,27 @@ namespace SolutionBot
                 return;
             }
 
+            SolutionConfig rootCfg;
+            try { rootCfg = SolutionConfigProvider.Get(); }
+            catch (Exception ex)
+            {
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder().WithContent($"Failed to load config.json: {ex.Message}"));
+                return;
+            }
+
+            var subjectKey = await GuildSubjectStore.GetSubjectAsync(ctx.Guild.Id);
+            if (string.IsNullOrWhiteSpace(subjectKey) || !rootCfg.Subjects.ContainsKey(subjectKey))
+            {
+                var available = string.Join(", ", rootCfg.Subjects.Keys.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder()
+                    .WithContent($"No subject is set for this server. Run `/subject <subject>` first. Available: {available}"));
+                return;
+            }
+
             List<ScheduleService.ScheduleItem> items;
             try
             {
-                items = await ScheduleService.LoadAsync();
+                items = await ScheduleService.LoadAsync(subjectKey);
             }
             catch (Exception ex)
             {
@@ -235,7 +368,7 @@ namespace SolutionBot
 
             try
             {
-                await ScheduleService.SaveAsync(items);
+                await ScheduleService.SaveAsync(subjectKey, items);
             }
             catch (Exception ex)
             {
@@ -251,7 +384,7 @@ namespace SolutionBot
             };
 
             await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                .WithContent($"Added [{kindTitle}] {item.Date:MM/dd/yyyy} — {item.Title} (id: {item.Id})"));
+                .WithContent($"Added [{kindTitle}] {item.Date:MM/dd/yyyy} - {item.Title} (id: {item.Id})"));
         }
 
         [Command("schedule-remove")]
@@ -272,10 +405,27 @@ namespace SolutionBot
 
             await ctx.DeferResponseAsync();
 
+            SolutionConfig rootCfg;
+            try { rootCfg = SolutionConfigProvider.Get(); }
+            catch (Exception ex)
+            {
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder().WithContent($"Failed to load config.json: {ex.Message}"));
+                return;
+            }
+
+            var subjectKey = await GuildSubjectStore.GetSubjectAsync(ctx.Guild.Id);
+            if (string.IsNullOrWhiteSpace(subjectKey) || !rootCfg.Subjects.ContainsKey(subjectKey))
+            {
+                var available = string.Join(", ", rootCfg.Subjects.Keys.OrderBy(s => s, StringComparer.OrdinalIgnoreCase));
+                await ctx.EditResponseAsync(new DiscordWebhookBuilder()
+                    .WithContent($"No subject is set for this server. Run `/subject <subject>` first. Available: {available}"));
+                return;
+            }
+
             List<ScheduleService.ScheduleItem> items;
             try
             {
-                items = await ScheduleService.LoadAsync();
+                items = await ScheduleService.LoadAsync(subjectKey);
             }
             catch (Exception ex)
             {
@@ -314,7 +464,7 @@ namespace SolutionBot
 
             try
             {
-                await ScheduleService.SaveAsync(items);
+                await ScheduleService.SaveAsync(subjectKey, items);
             }
             catch (Exception ex)
             {
@@ -329,7 +479,7 @@ namespace SolutionBot
                 _ => "Test"
             };
             await ctx.EditResponseAsync(new DiscordWebhookBuilder()
-                .WithContent($"Removed [{kindTitle}] {toRemove.Date:MM/dd/yyyy} — {toRemove.Title} (id: {toRemove.Id})"));
+                .WithContent($"Removed [{kindTitle}] {toRemove.Date:MM/dd/yyyy} - {toRemove.Title} (id: {toRemove.Id})"));
         }
     }
 }

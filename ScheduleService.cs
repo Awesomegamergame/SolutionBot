@@ -1,4 +1,4 @@
-using System;
+ï»¿using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -24,7 +24,7 @@ namespace SolutionBot
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
         };
 
-        private static string SchedulePath => Path.Combine(AppContext.BaseDirectory, "schedule.json");
+        private static string GetSchedulePath(string subjectKey) => SubjectPaths.SchedulePath(subjectKey);
 
         internal sealed class ScheduleItem
         {
@@ -53,14 +53,18 @@ namespace SolutionBot
 
             try
             {
+                // schedule|<subject>|<action>|<includePast>|<page>|<ownerId>
                 var parts = id.Split('|');
-                if (parts.Length != 5) return;
+                if (parts.Length != 6) return;
 
-                var action = parts[1];
-                var includePast = parts[2] == "1";
-                if (!int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var page))
+                var subjectKey = parts[1];
+                var action = parts[2];
+                var includePast = parts[3] == "1";
+
+                if (!int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var page))
                     return;
-                if (!ulong.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out var ownerId))
+
+                if (!ulong.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out var ownerId))
                     return;
 
                 if (e.User.Id != ownerId)
@@ -76,7 +80,7 @@ namespace SolutionBot
                 var newPage = action.Equals("next", StringComparison.OrdinalIgnoreCase) ? page + 1 :
                               action.Equals("back", StringComparison.OrdinalIgnoreCase) ? page - 1 : page;
 
-                var (embed, components) = await BuildPageAsync(includePast, newPage, ownerId);
+                var (embed, components) = await BuildPageAsync(subjectKey, includePast, newPage, ownerId);
 
                 var resp = new DiscordInteractionResponseBuilder().AddEmbed(embed);
                 if (components.Length > 0)
@@ -86,8 +90,18 @@ namespace SolutionBot
                 else
                 {
                     // Replace any existing buttons with disabled nav to avoid stale interactions
-                    var disabledBack = new DiscordButtonComponent(DiscordButtonStyle.Secondary, $"schedule|noop|0|0|{ownerId}", "Back", true);
-                    var disabledNext = new DiscordButtonComponent(DiscordButtonStyle.Primary, $"schedule|noop|0|0|{ownerId}", "Next", true);
+                    var disabledBack = new DiscordButtonComponent(
+                        DiscordButtonStyle.Secondary,
+                        $"schedule|{subjectKey}|noop|0|0|{ownerId}",
+                        "Back",
+                        true);
+
+                    var disabledNext = new DiscordButtonComponent(
+                        DiscordButtonStyle.Primary,
+                        $"schedule|{subjectKey}|noop|0|0|{ownerId}",
+                        "Next",
+                        true);
+
                     resp.AddActionRowComponent(disabledBack, disabledNext);
                 }
 
@@ -103,9 +117,9 @@ namespace SolutionBot
             }
         }
 
-        internal static async Task<(DiscordEmbed Embed, DiscordButtonComponent[] Components)> BuildPageAsync(bool includePast, int pageIndex, ulong userId)
+        internal static async Task<(DiscordEmbed Embed, DiscordButtonComponent[] Components)> BuildPageAsync(string subjectKey, bool includePast, int pageIndex, ulong userId)
         {
-            var items = await LoadAsync();
+            var items = await LoadAsync(subjectKey);
 
             var today = DateOnly.FromDateTime(DateTime.Now);
             var filtered = items
@@ -124,7 +138,6 @@ namespace SolutionBot
                     .WithTimestamp(DateTimeOffset.Now)
                     .Build();
 
-                // Return no components; callers handle not adding components (or replacing with disabled)
                 return (emptyEmbed, Array.Empty<DiscordButtonComponent>());
             }
 
@@ -136,7 +149,7 @@ namespace SolutionBot
 
             var embedBuilder = new DiscordEmbedBuilder()
                 .WithTitle(includePast ? "Schedule" : "Upcoming Schedule")
-                .WithDescription($"Showing {start + 1}–{start + page.Count} of {total} {(includePast ? "total" : "upcoming")} item(s). Page {pageIndex + 1}/{totalPages}.")
+                .WithDescription($"Showing {start + 1}ï¿½{start + page.Count} of {total} {(includePast ? "total" : "upcoming")} item(s). Page {pageIndex + 1}/{totalPages}.")
                 .WithColor(new DiscordColor(0x5865F2))
                 .WithFooter("Use /schedule-add to add items, /schedule-remove <id or index> to remove.", null)
                 .WithTimestamp(DateTimeOffset.Now);
@@ -156,7 +169,7 @@ namespace SolutionBot
 
                 var title = string.IsNullOrWhiteSpace(it.Title) ? "(no title)" : it.Title.Trim();
 
-                var fieldName = $"{absoluteIndex}. {dateStr} – {kind}: {Truncate(title, 110)}";
+                var fieldName = $"{absoluteIndex}. {dateStr} ï¿½ {kind}: {Truncate(title, 110)}";
                 if (fieldName.Length > 256) fieldName = Truncate(fieldName, 256);
 
                 var value = string.IsNullOrWhiteSpace(it.Description)
@@ -169,8 +182,8 @@ namespace SolutionBot
             var isFirst = pageIndex <= 0;
             var isLast = pageIndex >= totalPages - 1;
 
-            var backId = $"schedule|back|{(includePast ? "1" : "0")}|{pageIndex}|{userId}";
-            var nextId = $"schedule|next|{(includePast ? "1" : "0")}|{pageIndex}|{userId}";
+            var backId = $"schedule|{subjectKey}|back|{(includePast ? "1" : "0")}|{pageIndex}|{userId}";
+            var nextId = $"schedule|{subjectKey}|next|{(includePast ? "1" : "0")}|{pageIndex}|{userId}";
 
             var backBtn = new DiscordButtonComponent(DiscordButtonStyle.Secondary, backId, "Back", isFirst);
             var nextBtn = new DiscordButtonComponent(DiscordButtonStyle.Primary, nextId, "Next", isLast);
@@ -178,42 +191,46 @@ namespace SolutionBot
             return (embedBuilder.Build(), new DiscordButtonComponent[] { backBtn, nextBtn });
         }
 
-        internal static async Task<List<ScheduleItem>> LoadAsync()
+        internal static async Task<List<ScheduleItem>> LoadAsync(string subjectKey)
         {
-            if (!File.Exists(SchedulePath))
+            var path = GetSchedulePath(subjectKey);
+
+            if (!File.Exists(path))
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(SchedulePath)!);
-                await File.WriteAllTextAsync(SchedulePath, "[]");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                await File.WriteAllTextAsync(path, "[]");
                 return new List<ScheduleItem>();
             }
 
-            await using var fs = new FileStream(SchedulePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var items = await JsonSerializer.DeserializeAsync<List<ScheduleItem>>(fs, ScheduleJsonOptions);
             return items ?? new List<ScheduleItem>();
         }
 
-        internal static async Task SaveAsync(List<ScheduleItem> items)
+        internal static async Task SaveAsync(string subjectKey, List<ScheduleItem> items)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(SchedulePath)!);
+            var path = GetSchedulePath(subjectKey);
 
-            var tmp = SchedulePath + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+            var tmp = path + ".tmp";
             await using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 await JsonSerializer.SerializeAsync(fs, items, ScheduleJsonOptions);
                 await fs.FlushAsync();
             }
 
-            if (File.Exists(SchedulePath))
+            if (File.Exists(path))
             {
                 try
                 {
-                    var backup = SchedulePath + ".bak";
-                    File.Replace(tmp, SchedulePath, backup, ignoreMetadataErrors: true);
+                    var backup = path + ".bak";
+                    File.Replace(tmp, path, backup, ignoreMetadataErrors: true);
                     try { File.Delete(backup); } catch { }
                 }
                 catch
                 {
-                    File.Copy(tmp, SchedulePath, overwrite: true);
+                    File.Copy(tmp, path, overwrite: true);
                 }
                 finally
                 {
@@ -223,7 +240,7 @@ namespace SolutionBot
                 return;
             }
 
-            File.Move(tmp, SchedulePath);
+            File.Move(tmp, path);
         }
 
         internal static string NewId()
@@ -236,7 +253,7 @@ namespace SolutionBot
         private static string Truncate(string s, int max)
         {
             if (string.IsNullOrEmpty(s)) return s;
-            return s.Length <= max ? s : s.Substring(0, Math.Max(0, max - 1)) + "…";
+            return s.Length <= max ? s : s.Substring(0, Math.Max(0, max - 1)) + "ï¿½";
         }
     }
 }

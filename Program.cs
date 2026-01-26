@@ -1,7 +1,6 @@
 ﻿using DSharpPlus;
 using DSharpPlus.Commands;
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -29,14 +28,21 @@ namespace SolutionBot
                 return;
             }
 
-            var token = Environment.GetEnvironmentVariable("DISCORD_TOKEN");
-            if (string.IsNullOrWhiteSpace(token))
-                token = ReadTokenFromFile();
+            SolutionConfig cfg;
+            try
+            {
+                cfg = SolutionConfigProvider.Get();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Failed to load config.json: {ex.Message}");
+                return;
+            }
 
+            var token = cfg.DiscordToken.Trim();
             if (string.IsNullOrWhiteSpace(token))
             {
-                Console.Error.WriteLine(
-                    "Bot token not provided. Set DISCORD_TOKEN or provide a token file (set DISCORD_TOKEN_FILE or place 'discord_token.txt' next to the app).");
+                Console.Error.WriteLine("Bot token not provided. Set discordToken in config.json.");
                 return;
             }
 
@@ -93,24 +99,6 @@ namespace SolutionBot
             }
 
             return (onlySource, force);
-        }
-
-        private static string? ReadTokenFromFile()
-        {
-            var pathFromEnv = Environment.GetEnvironmentVariable("DISCORD_TOKEN_FILE");
-            if (!string.IsNullOrWhiteSpace(pathFromEnv))
-            {
-                if (File.Exists(pathFromEnv))
-                    return File.ReadAllText(pathFromEnv).Trim();
-
-                Console.Error.WriteLine($"Token file not found at: {pathFromEnv}");
-            }
-
-            var defaultPath = Path.Combine(AppContext.BaseDirectory, "discord_token.txt");
-            if (File.Exists(defaultPath))
-                return File.ReadAllText(defaultPath).Trim();
-
-            return null;
         }
     }
 }
